@@ -1,21 +1,88 @@
-# PowerPoint Template Merge Looker Action Hub (`action-pptx`)
+# action-pptx
 
-A standalone Looker Action Hub (`action-pptx`), companion Python CLI (`pptx-merge`), and Looker Template Manager Extension (`extension/`) that populates native, editable Microsoft PowerPoint (`.pptx`) templates from scheduled Looker Dashboards.
+A standalone Looker Action Hub (`action-pptx`), companion Python CLI (`pptx-merge`), and Looker Template Manager Extension (`extension/`) that populates native, editable Microsoft PowerPoint (`.pptx`) templates from scheduled Looker dashboards on Cloud Run (Python 3.14).
 
----
+[![PR Checks](https://github.com/lkrdev/action-pptx/actions/workflows/pr.yaml/badge.svg)](https://github.com/lkrdev/action-pptx/actions/workflows/pr.yaml)
+[![Release](https://img.shields.io/github/v/release/lkrdev/action-pptx)](https://github.com/lkrdev/action-pptx/releases)
+[![Docs](https://img.shields.io/badge/docs-lkr.dev-0b57d0)](https://www.lkr.dev/docs/actions/action-pptx/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lkrdev/action-pptx/blob/main/LICENSE)
 
-## Why Use This Action
+[Docs](https://www.lkr.dev/docs/actions/action-pptx/) · [Quick Start](#quick-start) · [Template Syntax](#template-syntax) · [Looker Extension](#looker-extension) · [Configuration](#configuration)
+
+![Side-by-side comparison of simple_template.pptx with Selection Pane bindings and text tags before merge and merged_output.pptx with populated KPIs, benchmark table, and doughnut chart after merge](https://raw.githubusercontent.com/lkrdev/action-pptx/main/assets/preview-before-after.png)
+
+## Why action-pptx
 
 Standard PDF or PNG dashboard exports from Looker flatten slides into static images, preventing analysts and consultants from editing narrative callouts or clicking **Edit Data** on native Office charts. `action-pptx` enables you to:
 
 - **Bind directly inside PowerPoint:** Connect native Office charts (`chart:<tile_slug>`) and dynamic tables (`table:<tile_slug>`) via PowerPoint's built-in **Selection Pane**, and populate narrative callouts or fixed-layout tables via `{{tile_slug[row].column | fmt}}` text tags.
 - **Keep native Office charts editable:** Consumes Looker's `unformatted` `csv_zip` webhook payload, updates both `<c:chart>` XML caches and embedded `ppt/embeddings/*.xlsx` workbooks, and verifies 100% XML-to-XLSX cell parity via `openpyxl` so **Edit Data** in desktop PowerPoint works without repair prompts.
-- **Self-service validation & upload:** Includes a Looker Template Manager Extension (`extension/`) that validates `.pptx` bindings against live LookML Dashboard schemas (`core40SDK`) before uploading to GCS.
+- **Self-service validation, preview, and batches:** Includes a Looker Template Manager Extension that validates `.pptx` bindings against live LookML Dashboard schemas (`core40SDK`), previews themed decks, and manages PowerPoint Batches in GCS.
 - **Preserve immutable package history:** Writes every scheduled or *Send Now* run to a timestamped path under `output_gcs_uri` so prior runs and manually edited drafts are never overwritten.
 
----
+## Quick Start
 
-## Template Bindings & Placeholders
+Requires Python 3.14+ and [`uv`](https://docs.astral.sh/uv/) for local CLI runs; `gcloud` for Cloud Run deployment; Node 24 to build the extension from source; and `cloudflared` for local webhook tunneling. Current status: pre-1.0 (`v0.1.0`).
+
+### Try Locally with Sample Data
+
+Merge the included 3-slide template with the sample Looker `csv_zip` export (no GCP project or Looker instance needed):
+
+```bash
+uv sync
+uv run pptx-merge merge assets/simple_template.pptx \
+  --csv-zip assets/sample_looker_export.zip \
+  -o merged_output.pptx
+```
+
+Successful output:
+
+```json
+{
+  "success": true,
+  "output": "merged_output.pptx",
+  "slides_processed": 3,
+  "charts_updated": 5,
+  "tables_updated": 2,
+  "text_tags_replaced": 55,
+  "tile_row_counts": {
+    "aov_trend": 4,
+    "cost_bridge": 5,
+    "kpi_summary": 1,
+    "mixed_metrics": 4,
+    "monthly_trend": 4,
+    "regional_customers": 4,
+    "spend_by_category": 4,
+    "top_accounts": 3,
+    "top_brands": 4
+  }
+}
+```
+
+### Deploy to Cloud Run and Looker
+
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://ssh.cloud.google.com/cloudshell/editor?shellonly=true&cloudshell_git_repo=https://github.com/lkrdev/action-pptx)
+
+Run the interactive deployment wizard to enable GCP APIs, check org policies, provision Cloud Run + Secret Manager + GCS, and optionally register the Action Hub and Extension in Looker:
+
+```bash
+./deploy.sh
+```
+
+See [deploy.md](deploy.md) for exposure modes (`load-balanced` with Cloud Armor / internal ALB vs. `public`) and `--looker-only` / `--source` flags, the auto-generated [Deploy CLI Reference](deploy_cli_docs.md), or the [Terraform module](https://github.com/lkrdev/action-pptx/tree/main/terraform) for IaC provisioning.
+
+## How It Works
+
+```mermaid
+flowchart LR
+  PowerPoint["PowerPoint Template<br/>Selection Pane and text tags"] --> Ext["Looker Extension<br/>Validate and Upload"]
+  Ext --> GCS[("GCS Bucket<br/>templates and output")]
+  Looker["Looker Dashboard<br/>Schedule or Send Now"] -- "unformatted csv_zip" --> Hub["Cloud Run<br/>action-pptx"]
+  GCS <--> Hub
+  Hub --> Out["Editable .pptx<br/>charts and xlsx intact"]
+```
+
+## Template Syntax
 
 Design templates in PowerPoint using Selection Pane names and text tags:
 
@@ -30,158 +97,58 @@ Design templates in PowerPoint using Selection Pane names and text tags:
 | `{{_plan.run_at \| yyyy-mm-dd}}` | Any text box or cell | UTC timestamp when the schedule ran | `2026-11-13` |
 | `{{_plan.url}}` | Any text box or cell | Source Looker dashboard URL | `https://instance.looker.com/dashboards/1` |
 
----
+### Dynamic Themes
 
-## Agent Skills (`npx skills add`)
+`pptx-merge` and the Extension can recolor template backgrounds, cards, tables, and chart series using built-in brand presets (`Embed_Demo`, `Levis`, `Calvin_Klein`, `Columbia`, `Allegra_K` in `_Dark` and `_Light` variants) or live Looker Theme + ColorCollection palettes via `--theme`:
 
-Install the PowerPoint templating skills from this repository into Gemini CLI, Claude Code, Cursor, Antigravity, or Copilot with [`npx skills`](https://www.npmjs.com/package/skills):
+```bash
+uv run pptx-merge merge assets/embed_demo_template.pptx \
+  --csv-zip assets/embed_demo_export.zip \
+  -o embed_demo_dark.pptx \
+  --theme Levis_Dark
+```
+
+![Side-by-side comparison of embed_demo_merged_dark.pptx and embed_demo_merged_light.pptx showing dark and light brand theme recoloring](https://raw.githubusercontent.com/lkrdev/action-pptx/main/assets/preview-themes.png)
+
+### Sample Templates and LookML
+
+- **Executive Business Review Template (3 slides):** [`assets/simple_template.pptx`](assets/simple_template.pptx)
+- **Looker Embed Demo (`embed_demo::brand_overview`) Template:** [`assets/embed_demo_template.pptx`](assets/embed_demo_template.pptx)
+- **Example LookML Project (`action-pptx`):** [`assets/lookml/`](assets/lookml/) queries `bigquery-public-data.thelook_ecommerce.inventory_items` over the `looker-private-demo` connection and provides the 9-tile `executive_business_review` dashboard matching `assets/simple_template.pptx`. Push and deploy it with [`lkr`](https://github.com/lkrdev/cli) (`uvx lkr-dev-cli`):
+
+```bash
+lkr tools lookml push assets/lookml --project-id=action-pptx --deploy
+```
+
+### Authoring Templates with Agent Skills
+
+Install the PowerPoint templating skills into Gemini CLI, Claude Code, Cursor, Antigravity, or Copilot with [`npx skills`](https://www.npmjs.com/package/skills):
 
 ```bash
 npx skills add lkrdev/action-pptx
 npx skills add lkrdev/action-pptx --skill looker-action-pptx-templates
 ```
 
-- **[`looker-action-pptx-templates`](skills/looker-action-pptx-templates/SKILL.md)** *(Master Skill)* — Creates or retrofits `.pptx` templates against existing LookML in two modes:
-  1. **Start from Scratch:** Takes slide masters/layouts, a general narrative idea, and existing LookML to build native templated slides (`chart:<tile_slug>`, `table:<tile_slug>`, `{{tile_slug[row].Column | fmt}}`) plus a validated `dashboard_tiles.json` spec.
-  2. **Retrofit Existing Slides:** Takes a completely built-out static `.pptx` deck without templating and existing LookML, then injects `action-pptx` tags and Selection Pane bindings surgically in place while preserving layouts and typography.
+- **[`looker-action-pptx-templates`](skills/looker-action-pptx-templates/SKILL.md)** *(Master Skill)* — Creates `.pptx` templates from slide masters + LookML or surgically retrofits existing static decks with `chart:<tile_slug>`, `table:<tile_slug>`, and `{{tile_slug[row].Column | fmt}}` bindings plus a validated `dashboard_tiles.json` spec.
 - **[`pptx-merge`](skills/pptx-merge/SKILL.md)** — Reference for `pptx-merge` binding syntax, format masks, and `inspect` / `validate` / `merge` CLI usage.
 
-> **Scope & Companion LookML Skills:** The skills in `lkrdev/action-pptx` **do not build your LookML models, views, or explores**—they assume your LookML already exists and build `.pptx` templates whose tags match the LookML dashboard you need to make (defaulting to **not** generating LookML dashboards unless you explicitly ask for one). To author or refactor LookML models, explores, and dashboards, install the companion Looker skill sets:
-> - **[`lkrdev/lookml_skills`](https://github.com/lkrdev/lookml_skills)** (`npx skills add lkrdev/lookml_skills`) — Authoring LookML models, views, explores, fields, refinements, and tests.
-> - **[`looker-open-source/looker-skills`](https://github.com/looker-open-source/looker-skills)** (`npx skills add looker-open-source/looker-skills`) — LookML architecture, audits, and LookML dashboard creation (`creating-looker-dashboard`).
-> - **[`lkrdev/cli`](https://github.com/lkrdev/cli)** (`npx skills add lkrdev/cli`) — Looker CLI, `lkr-code-mode`, `agentic-lookml`, `looker-field-profiler`, and `lkr-project-helper`.
+> [!NOTE]
+> The skills in `lkrdev/action-pptx` assume your LookML models, views, and explores already exist (and default to **not** generating LookML dashboards unless requested). For LookML authoring or dashboard creation, install [`lkrdev/lookml_skills`](https://github.com/lkrdev/lookml_skills), [`looker-open-source/looker-skills`](https://github.com/looker-open-source/looker-skills), or [`lkrdev/cli`](https://github.com/lkrdev/cli).
 
----
+## Looker Extension
 
-## Deployment
+Add [`manifest.lkml`](manifest.lkml) to any LookML project (updating `external_api_urls` with your deployed Cloud Run or Load Balancer URL), deploy to production, and open **Applications → PowerPoint Template Manager (action-pptx)**.
 
-[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://ssh.cloud.google.com/cloudshell/editor?shellonly=true&cloudshell_git_repo=https://github.com/lkrdev/action-pptx)
+1. As a Looker Admin, open `/config` once:
+   - Click **Auto-Discover from Action Hub** to pre-fill the service URL and `templates_gcs_uri` from the registered `action-pptx` integration.
+   - Store the Action Hub secret in the hidden `action_hub_secret` scoped user attribute (used by `extensionSDK.serverProxy`), or enable **Google OAuth Mode** for strict RFC1918 Private IP Looker instances.
+2. Switch between the three views in the header bar:
+   - **Builder (`/`)** — Validate `.pptx` bindings against live Looker dashboards, link templates to dashboards, preview embedded dashboards and themed decks, and upload templates to GCS.
+   - **Viewer (`/viewer`)** — Browse, search (`?q=<subpath>`), preview, download, and delete templates or rendered `.pptx` outputs.
+   - **Batches (`/scheduler`)** — Manage **PowerPoint Batches** (1 dashboard + 1 validated template + 1 schedule or LookML datagroup → *N* Looker `ScheduledPlan` filter deliveries writing to `{output_folder}/{delivery_slug}_<timestamp>.pptx`, backed by Looker Artifacts and reconciled via `search_scheduled_plans`). Looker Admins with `see_schedules` can manage another user's batches with `?user_id=<looker_user_id>`.
 
-Deploy directly to Google Cloud Run using the deployment wizard:
-
-```bash
-./deploy.sh
-```
-
-See [deploy.md](deploy.md) for the full deployment walkthrough and redeploy flags, or the auto-generated [Deploy CLI Reference](deploy_cli_docs.md) (`./deploy.sh --help`) for all options.
-
----
-
-## Configuration & Authentication Modes
-
-`action-pptx` supports both **Service Account** and **Google OAuth** authentication from the same container based on your environment variables:
-
-| Environment Variable | Default | Description |
-| :--- | :--- | :--- |
-| `ACTION_HUB_SECRET` | *(Required)* | Shared secret verifying Looker Action Hub webhooks (accepts raw secret or `<nonce>/<hmac-sha512>`) and Extension `serverProxy` calls. |
-| `PUBLIC_BASE_URL` | `http://localhost:8080` | Public HTTPS origin of your Cloud Run service (e.g. `https://action-pptx-xyz.a.run.app`). |
-| `ACTION_HUB_LABEL` | `Looker PowerPoint Action Hub` | Group heading shown in **Looker → Admin → Actions**. |
-| `ACTION_LABEL` | `PowerPoint Template Merge (action-pptx)` | Action destination name shown in Looker's Schedule/Send modal and Admin Actions list. |
-| `REQUIRED_USER_ATTRIBUTE` | `""` *(disabled)* | Looker User Attribute name (e.g. `can_use_action_pptx`) bound to a `required: true`, `sensitive: true` Action Hub parameter to restrict who can see and execute the action. |
-| `RESTRICT_BY_USER_ATTRIBUTE` | `false` | Shorthand boolean (`true`/`false`); when `true` and `REQUIRED_USER_ATTRIBUTE` is unset, defaults to `can_use_action_pptx`. |
-| `ALLOWED_GCS_BUCKETS` | `""` *(any bucket)* | Comma-separated allowlist of permitted GCS bucket names (e.g. `my-templates-bucket,my-output-bucket`). |
-| `GOOGLE_OAUTH_CLIENT_ID` | `""` *(disabled)* | Google Web OAuth 2.0 Client ID. Leaving this unset runs in **Service Account (no OAuth)** mode; setting it enables **Google OAuth** mode across the Action and Extension. |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | `""` | Google Web OAuth 2.0 Client Secret used to exchange authorization codes for offline `refresh_token`s on scheduled deliveries. |
-| `OAUTH_GCS_PASSTHROUGH` | `false` | `true` reads/writes GCS as the signed-in Google user (`devstorage.read_write`); `false` uses the Cloud Run Service Account. |
-| `ALLOWED_OAUTH_DOMAINS` | `""` *(any verified email)* | Optional comma-separated Google Workspace domain allowlist (e.g. `yourcompany.com`) when OAuth is enabled. |
-| `ENCRYPT_PAYLOAD` | `false` | Set `true` to encrypt OAuth token state returned to Looker using `CIPHER_MASTER` (defaults to `ACTION_HUB_SECRET`). |
-
-### Mode 1: Service Account Only (Default — No User OAuth)
-Cloud Run accesses GCS via its attached Service Account (`roles/storage.objectAdmin`), and Looker authenticates via `ACTION_HUB_SECRET`. End users never see a Google sign-in prompt in Schedules or the Extension (`useOAuth: false`).
-
-```ini
-ACTION_HUB_SECRET=your-64-char-hex-secret
-PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
-ACTION_HUB_LABEL=Looker PowerPoint Action Hub
-ACTION_LABEL=PowerPoint Slides
-ALLOWED_GCS_BUCKETS=my-project-action-pptx
-```
-
-### Mode 2: Google OAuth + Per-User GCS Passthrough
-Users sign in once with Google (storing an offline refresh token for unattended schedules), and GCS reads/writes run under each user's own Google IAM permissions (`devstorage.read_write`). Can share a single Web OAuth 2.0 Client ID between the Action and Extension.
-
-```ini
-ACTION_HUB_SECRET=your-64-char-hex-secret
-PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
-ACTION_HUB_LABEL=Looker PowerPoint Action Hub
-ACTION_LABEL=PowerPoint Slides
-ALLOWED_GCS_BUCKETS=my-project-action-pptx
-GOOGLE_OAUTH_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
-GOOGLE_OAUTH_CLIENT_SECRET=GOCSPX-your-oauth-client-secret
-OAUTH_GCS_PASSTHROUGH=true
-ALLOWED_OAUTH_DOMAINS=yourcompany.com
-ENCRYPT_PAYLOAD=true
-```
-
-### Mode 3: Hybrid (Google OAuth Sign-In + Service Account GCS)
-Users authenticate with Google OAuth (`openid email` only — handy when `serverProxy` is unavailable on private-IP Looker instances), while Cloud Run still reads/writes GCS through its central Service Account so individual users do not need GCS bucket IAM grants.
-
-```ini
-ACTION_HUB_SECRET=your-64-char-hex-secret
-PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
-ACTION_LABEL=PowerPoint Slides
-ALLOWED_GCS_BUCKETS=my-project-action-pptx
-GOOGLE_OAUTH_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
-GOOGLE_OAUTH_CLIENT_SECRET=GOCSPX-your-oauth-client-secret
-OAUTH_GCS_PASSTHROUGH=false
-ALLOWED_OAUTH_DOMAINS=yourcompany.com
-ENCRYPT_PAYLOAD=true
-```
-
-### Restricting Action Access to Specific Users or Groups (User Attribute Gate)
-Looker does not provide a native per-user/per-group toggle in **Admin → Platform → Actions**. Setting `REQUIRED_USER_ATTRIBUTE=can_use_action_pptx` (or `RESTRICT_BY_USER_ATTRIBUTE=true`) adds a `required: true`, `sensitive: true` parameter bound to that Looker User Attribute (`user_attribute_name`) and enforces it on `/form` and `/execute`:
-
-```ini
-REQUIRED_USER_ATTRIBUTE=can_use_action_pptx
-```
-
-When enabled, configure the matching attribute in **Looker → Admin → Users → User Attributes**:
-1. **Name:** `can_use_action_pptx` (or the value set in `REQUIRED_USER_ATTRIBUTE`), **Data Type:** `String (advanced)`.
-2. **Default Value:** Leave **unset (`null`)** — never set an empty string `""`, which Looker treats as populated.
-3. **User Access:** Set to **None** or **View** so unauthorized users cannot populate it themselves.
-4. **Hide Values:** Keep set to **No** (Looker encrypts hidden user attributes into ciphertext on Action Hub webhooks; `sensitive: true` on the Action Hub parameter masks the field in the Admin UI instead).
-5. Assign a non-null value (e.g. `yes`) on the **Group Values** or **User Values** tab only for users/groups who should see and execute the action. Non-admin users without a value will not see the action in the Send/Schedule modal, and direct/scheduled executions without a value are rejected.
-
----
-
-## Sample Templates & Example LookML (`assets/`)
-
-- **Executive Business Review Template (3 slides):** [`assets/simple_template.pptx`](assets/simple_template.pptx)
-- **Looker Embed Demo (`embed_demo::brand_overview`) Template:** [`assets/embed_demo_template.pptx`](assets/embed_demo_template.pptx)
-- **Example LookML Project (`action-pptx`):** [`assets/lookml/`](assets/lookml/) queries `bigquery-public-data.thelook_ecommerce.inventory_items` over the `looker-private-demo` connection and provides the 9-tile `executive_business_review` dashboard matching `assets/simple_template.pptx`:
-
-```bash
-# Push and deploy the example LookML project to Looker
-lkr tools lookml push assets/lookml --project-id=action-pptx --deploy
-```
-
----
-
-## Local Development & CLI
-
-```bash
-# Install dependencies (Python 3.14 + uv) and pre-commit hooks
-uv sync
-uv run pre-commit install
-
-# Run linter, type checker, and test suite
-make test
-
-# Start local hot-reloading server + Cloudflare Quick Tunnel
-make server   # terminal 1
-make tunnel   # terminal 2
-
-# Standalone CLI (inspect, validate, merge)
-uv run pptx-merge inspect assets/simple_template.pptx
-uv run pptx-merge validate assets/simple_template.pptx --csv-zip assets/sample_looker_export.zip
-uv run pptx-merge merge assets/simple_template.pptx --csv-zip assets/sample_looker_export.zip -o assets/merged_output.pptx
-```
-
----
-
-## Looker Template Manager Extension Setup
-
-Add the following [`manifest.lkml`](manifest.lkml) configuration to any LookML project, deploy to production, refresh Looker, and open **Applications > PowerPoint Template Manager (action-pptx)**:
+<details>
+<summary>Full manifest.lkml</summary>
 
 ```lookml
 application: action_pptx_template_manager {
@@ -237,18 +204,140 @@ application: action_pptx_template_manager {
 }
 ```
 
-1. As a Looker Admin, open the Extension and navigate to `/config` once:
-   - Click **Auto-Discover from Action Hub** to pre-fill the Cloud Run URL and `templates_gcs_uri` from the registered `action-pptx` integration.
-   - Enter the Action Hub secret to store it in the hidden `action_hub_secret` scoped user attribute (used by `extensionSDK.serverProxy`), or enable **Google OAuth Mode** if running on a strict RFC1918 Private IP Local FQDN Looker instance.
-2. Switch between the three built-in views from the header navigation bar:
-   - **Builder (`/`)** — Validate `.pptx` bindings against live Looker dashboards, preview themed decks, and upload templates to GCS.
-   - **Viewer (`/viewer`)** — Browse, search (`?q=<subpath>`), preview, and download rendered `.pptx` outputs and saved templates.
-   - **Batches (`/scheduler`)** — Manage **PowerPoint Batches** (1 dashboard + 1 validated template + 1 schedule or LookML datagroup → *N* Looker `ScheduledPlan` filter deliveries writing to `{output_folder}/{delivery_slug}_<timestamp>.pptx`, backed by Looker Artifacts and reconciled via `search_scheduled_plans`). Looker Admins with `see_schedules` can inspect or manage another user's batches one user at a time by appending `?user_id=<looker_user_id>` (e.g. `/scheduler?user_id=42`).
-3. To build the extension bundle locally from source (`extension/dist/bundle.js`):
+</details>
+
+To build the extension bundle locally (`extension/dist/bundle.js`):
 
 ```bash
 cd extension
-npm install
+npm ci
 npm run typecheck
 npm run build
 ```
+
+## Configuration
+
+`action-pptx` supports **Service Account**, **Google OAuth + GCS Passthrough**, and **Hybrid OAuth** authentication from the same container via environment variables:
+
+| Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `ACTION_HUB_SECRET` | *(Required)* | Shared secret verifying Looker Action Hub webhooks (raw secret or `<nonce>/<hmac-sha512>`) and Extension `serverProxy` calls. |
+| `PUBLIC_BASE_URL` | `http://localhost:8080` | Public HTTPS origin of your service (e.g. `https://action-pptx-xyz.a.run.app`). |
+| `ACTION_HUB_LABEL` | `Looker PowerPoint Action Hub` | Group heading shown in **Looker → Admin → Actions**. |
+| `ACTION_LABEL` | `PowerPoint Template Merge (action-pptx)` | Action destination name shown in Looker's Schedule/Send modal and Admin Actions list. |
+| `REQUIRED_USER_ATTRIBUTE` | `""` *(disabled)* | Looker User Attribute name (e.g. `can_use_action_pptx`) bound to a required, sensitive Action Hub parameter to gate who can see and execute the action. |
+| `RESTRICT_BY_USER_ATTRIBUTE` | `false` | Shorthand boolean; when `true` and `REQUIRED_USER_ATTRIBUTE` is unset, defaults to `can_use_action_pptx`. |
+| `ALLOWED_GCS_BUCKETS` | `""` *(any bucket)* | Comma-separated allowlist of permitted GCS bucket names. |
+| `DISABLE_REPORT_VIEWER` | `false` | Set `true` to disable `/outputs/list`, `/outputs/download`, `/templates/list`, `/templates/download`, and `/templates/delete` (`403`). |
+| `GOOGLE_OAUTH_CLIENT_ID` | `""` *(disabled)* | Google Web OAuth 2.0 Client ID; setting this enables **Google OAuth** mode across the Action and Extension. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | `""` | Google Web OAuth 2.0 Client Secret used to exchange authorization codes for offline `refresh_token`s. |
+| `OAUTH_GCS_PASSTHROUGH` | `false` | `true` reads/writes GCS as the signed-in Google user (`devstorage.read_write`); `false` uses the Cloud Run Service Account. |
+| `ALLOWED_OAUTH_DOMAINS` | `""` *(any verified email)* | Optional comma-separated Google Workspace domain allowlist when OAuth is enabled. |
+| `ENCRYPT_PAYLOAD` | `false` | Set `true` to encrypt OAuth token state returned to Looker. |
+| `CIPHER_MASTER` | `ACTION_HUB_SECRET` | Symmetric key used when `ENCRYPT_PAYLOAD=true` (falls back to `ACTION_HUB_SECRET`). |
+
+<details>
+<summary>Authentication modes (Service Account, OAuth Passthrough, Hybrid)</summary>
+
+**Mode 1: Service Account Only (Default — No User OAuth)** — Cloud Run accesses GCS via its attached Service Account (`roles/storage.objectAdmin`), and Looker authenticates via `ACTION_HUB_SECRET`.
+
+```ini
+ACTION_HUB_SECRET=your-64-char-hex-secret
+PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
+ACTION_HUB_LABEL=Looker PowerPoint Action Hub
+ACTION_LABEL=PowerPoint Slides
+ALLOWED_GCS_BUCKETS=my-project-action-pptx
+```
+
+**Mode 2: Google OAuth + Per-User GCS Passthrough** — Users sign in once with Google (storing an offline refresh token for scheduled deliveries), and GCS operations run under each user's own Google IAM permissions.
+
+```ini
+ACTION_HUB_SECRET=your-64-char-hex-secret
+PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
+ACTION_HUB_LABEL=Looker PowerPoint Action Hub
+ACTION_LABEL=PowerPoint Slides
+ALLOWED_GCS_BUCKETS=my-project-action-pptx
+GOOGLE_OAUTH_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+GOOGLE_OAUTH_CLIENT_SECRET=GOCSPX-your-oauth-client-secret
+OAUTH_GCS_PASSTHROUGH=true
+ALLOWED_OAUTH_DOMAINS=yourcompany.com
+ENCRYPT_PAYLOAD=true
+```
+
+**Mode 3: Hybrid (Google OAuth Sign-In + Service Account GCS)** — Users sign in with `openid email` only (useful on private-IP Looker instances without `serverProxy`), while Cloud Run accesses GCS via its central Service Account.
+
+```ini
+ACTION_HUB_SECRET=your-64-char-hex-secret
+PUBLIC_BASE_URL=https://action-pptx-xyz-uc.a.run.app
+ACTION_LABEL=PowerPoint Slides
+ALLOWED_GCS_BUCKETS=my-project-action-pptx
+GOOGLE_OAUTH_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+GOOGLE_OAUTH_CLIENT_SECRET=GOCSPX-your-oauth-client-secret
+OAUTH_GCS_PASSTHROUGH=false
+ALLOWED_OAUTH_DOMAINS=yourcompany.com
+ENCRYPT_PAYLOAD=true
+```
+
+</details>
+
+<details>
+<summary>Restricting action access with a Looker User Attribute</summary>
+
+Looker has no built-in per-user/per-group toggle under **Admin → Platform → Actions**. Setting `REQUIRED_USER_ATTRIBUTE=can_use_action_pptx` (or `RESTRICT_BY_USER_ATTRIBUTE=true`) adds a required, sensitive parameter bound to that Looker User Attribute and enforces it on `/actions/pptx/form` and `/actions/pptx/execute`.
+
+Configure the matching attribute in **Looker → Admin → Users → User Attributes**:
+
+1. **Name:** `can_use_action_pptx` (matching `REQUIRED_USER_ATTRIBUTE`), **Data Type:** `String (advanced)`.
+2. **Default Value:** Leave **unset (`null`)** — never enter an empty string `""`, which Looker treats as populated.
+3. **User Access:** Set to **None** or **View** so unauthorized users cannot populate it.
+4. **Hide Values:** Keep set to **No** (the Action Hub `sensitive: true` parameter masks the value in the Admin UI without encrypting webhook payloads).
+5. Assign a non-null value (e.g. `yes`) on **Group Values** or **User Values** for authorized users.
+
+> [!IMPORTANT]
+> Setting **Default Value** to `""` or **Hide Values** to **Yes** will either expose the action to all users or send Looker ciphertext that fails validation on scheduled deliveries.
+
+</details>
+
+## Local Development
+
+Install Python 3.14 dependencies, pre-commit hooks, and run lint, typecheck (`ty`), and `pytest`:
+
+```bash
+uv sync
+uv run pre-commit install
+make test
+```
+
+Start the hot-reloading FastAPI server (defaults to port `9119`, reading `.env`):
+
+```bash
+make server
+```
+
+In a second terminal, expose the local server to Looker with a Cloudflare Quick Tunnel:
+
+```bash
+make tunnel
+```
+
+Standalone CLI subcommands (`inspect`, `validate`, `merge`):
+
+```bash
+uv run pptx-merge inspect assets/simple_template.pptx
+uv run pptx-merge validate assets/simple_template.pptx --csv-zip assets/sample_looker_export.zip
+uv run pptx-merge merge assets/simple_template.pptx --csv-zip assets/sample_looker_export.zip -o merged_output.pptx
+```
+
+Other helpers in [Makefile](https://github.com/lkrdev/action-pptx/blob/main/Makefile): `make demo-pptx` regenerates the sample `.pptx` and `.zip` fixtures in `assets/`, and `make setup-gcs` provisions a local dev GCS bucket and `.env`.
+
+## Documentation and Contributing
+
+- [lkr.dev Documentation](https://www.lkr.dev/docs/actions/action-pptx/)
+- [Deployment Guide](deploy.md) and [Deploy CLI Reference](deploy_cli_docs.md)
+- [Customer Overview](https://github.com/lkrdev/action-pptx/blob/main/docs/customer_overview.md) and [Technical Design Doc](https://github.com/lkrdev/action-pptx/blob/main/docs/designs/action-pptx.md)
+
+Pull requests should pass `make test`, `cd extension && npm run typecheck && npm run build`, and keep `uv.lock` pinned to public PyPI (`https://pypi.org/simple`). Report bugs or request features in [GitHub Issues](https://github.com/lkrdev/action-pptx/issues).
+
+## License
+
+Licensed under the [MIT License](https://github.com/lkrdev/action-pptx/blob/main/LICENSE).
